@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#123b5d">
-<title>Smart Document Scanner</title>
+<title>Smart Document Scanner V2.4</title>
 <style>
 :root{--navy:#123b5d;--blue:#1677bd;--bg:#f3f6fa;--line:#dce4ec;--muted:#657487;--green:#168454}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;color:#172b3d}
@@ -62,7 +62,7 @@ dialog{border:0;border-radius:18px;width:min(94vw,560px);padding:18px;box-shadow
 </style>
 </head>
 <body>
-<header><div><div class="brand">▣ SMART SCANNER</div><div class="sub">LIVE EDGE DETECTION · AUTO / MANUAL CAPTURE · PDF PREVIEW</div></div><span class="pill">V2.2</span></header>
+<header><div><div class="brand">▣ SMART SCANNER</div><div class="sub">DUAL DETECTION · AUTO / MANUAL · COLOR PDF · DRIVE</div></div><span class="pill">V2.2</span></header>
 <main>
 <section class="card">
 <h1>Quét tài liệu</h1><div class="muted">Tự nhận diện giấy theo thời gian thực. Chọn chụp tự động hoặc chủ động bấm nút chụp.</div>
@@ -199,6 +199,85 @@ function waitForOpenCV(timeout=45000){ensureCvScript();
     if(window.cv)window.cv.onRuntimeInitialized=()=>{clearInterval(timer);resolve(window.cv)};
   });return cvReadyPromise;
 }
+
+// jscanify bổ sung bộ dò giấy có khả năng xử lý lóa và tài liệu nhiều màu.
+// Chỉ nạp sau khi OpenCV runtime sẵn sàng để tránh race-condition trên Safari.
+let jscanifyPromise=null, jscanifyInstance=null;
+async function waitForJscanify(timeout=25000){
+  await waitForOpenCV(timeout);
+  if(jscanifyInstance)return jscanifyInstance;
+  if(jscanifyPromise)return jscanifyPromise;
+  jscanifyPromise=new Promise((resolve,reject)=>{
+    if(typeof window.jscanify==='function'){
+      try{jscanifyInstance=new window.jscanify();resolve(jscanifyInstance)}catch(e){reject(e)}
+      return;
+    }
+    const script=document.createElement('script');
+    script.src='https://cdn.jsdelivr.net/npm/jscanify@1.4.3/src/jscanify.min.js';
+    script.async=true;
+    const timer=setTimeout(()=>{script.remove();jscanifyPromise=null;reject(Error('Không tải được jscanify.'))},timeout);
+    script.onload=()=>{
+      clearTimeout(timer);
+      try{
+        if(typeof window.jscanify!=='function')throw Error('Thư viện jscanify không khởi tạo đúng.');
+        jscanifyInstance=new window.jscanify();
+        resolve(jscanifyInstance);
+      }catch(e){jscanifyPromise=null;reject(e)}
+    };
+    script.onerror=()=>{clearTimeout(timer);jscanifyPromise=null;reject(Error('Không tải được jscanify từ CDN.'))};
+    document.head.appendChild(script);
+  });
+  return jscanifyPromise;
+}
+function jscanifyCornerPoints(scanner, mat){
+  let contour=null;
+  try{
+    contour=scanner.findPaperContour(mat);
+    if(!contour||!contour.rows)return null;
+    const p=scanner.getCornerPoints(contour);
+    if(!p)return null;
+    const q=[
+      [Number(p.topLeftCorner?.x),Number(p.topLeftCorner?.y)],
+      [Number(p.topRightCorner?.x),Number(p.topRightCorner?.y)],
+      [Number(p.bottomRightCorner?.x),Number(p.bottomRightCorner?.y)],
+      [Number(p.bottomLeftCorner?.x),Number(p.bottomLeftCorner?.y)]
+    ];
+    if(q.some(v=>!Number.isFinite(v[0])||!Number.isFinite(v[1])))return null;
+    return q;
+  }catch(e){return null}
+  finally{if(contour){try{contour.delete()}catch(e){}}}
+}
+function quadToJscanifyPoints(q){
+  return {
+    topLeftCorner:{x:q[0][0],y:q[0][1]},
+    topRightCorner:{x:q[1][0],y:q[1][1]},
+    bottomRightCorner:{x:q[2][0],y:q[2][1]},
+    bottomLeftCorner:{x:q[3][0],y:q[3][1]}
+  };
+}
+function validDetectedQuad(q,w,h){
+  if(!q||q.length!==4||q.some(p=>!Number.isFinite(p[0])||!Number.isFinite(p[1])))return false;
+  if(q.some(p=>p[0]<0||p[1]<0||p[0]>=w||p[1]>=h))return false;
+  return isConvex(q);
+}
+function rectifyWithJscanify(canvas, quad){
+  const scanner=jscanifyInstance;
+  if(!scanner||!quad)return null;
+  const d=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+  const top=(d(quad[0],quad[1])+d(quad[3],quad[2]))/2;
+  const side=(d(quad[0],quad[3])+d(quad[1],quad[2]))/2;
+  const landscape=top>side;
+  // paperRatio() is portrait height/width (e.g. A4 = 1.414).
+  const portraitRatio=paperRatio() || side/Math.max(1,top);
+  let w,h;
+  if(landscape){w=2600;h=Math.round(w/Math.max(.1,portraitRatio))}
+  else{h=2600;w=Math.round(h/Math.max(.1,portraitRatio))}
+  const points=quadToJscanifyPoints(quad);
+  try{
+    return scanner.extractPaper(canvas,Math.max(2,Math.round(w)),Math.max(2,Math.round(h)),points);
+  }catch(e){return null}
+}
+
 function orderQuad(pts){
   const cx=pts.reduce((a,p)=>a+p[0],0)/4,cy=pts.reduce((a,p)=>a+p[1],0)/4;
   const sorted=pts.slice().sort((a,b)=>Math.atan2(a[1]-cy,a[0]-cx)-Math.atan2(b[1]-cy,b[0]-cx));
@@ -222,45 +301,90 @@ function quadQuality(q){
   }
   return 1/(1+anglePenalty*.45);
 }
+function findDocumentQuad(cv, rgbaMat, minArea=.10, maxArea=.995){
+  const gray=new cv.Mat(),blur=new cv.Mat(),edge=new cv.Mat(),adaptive=new cv.Mat();
+  const kernel=cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(5,5));
+  const contours=new cv.MatVector(),hierarchy=new cv.Mat();
+  let best=null,bestScore=0;
+  try{
+    cv.cvtColor(rgbaMat,gray,cv.COLOR_RGBA2GRAY);
+    cv.GaussianBlur(gray,blur,new cv.Size(5,5),0);
+    const passes=[];
+    cv.Canny(blur,edge,20,90);
+    cv.morphologyEx(edge,edge,cv.MORPH_CLOSE,kernel);
+    passes.push(edge);
+    cv.adaptiveThreshold(blur,adaptive,255,cv.ADAPTIVE_THRESH_GAUSSIAN_C,cv.THRESH_BINARY,41,13);
+    cv.bitwise_not(adaptive,adaptive);
+    cv.morphologyEx(adaptive,adaptive,cv.MORPH_CLOSE,kernel);
+    passes.push(adaptive);
+
+    for(const mask of passes){
+      cv.findContours(mask,contours,hierarchy,cv.RETR_LIST,cv.CHAIN_APPROX_SIMPLE);
+      for(let i=0;i<contours.size();i++){
+        const cnt=contours.get(i),peri=cv.arcLength(cnt,true);
+        for(const eps of [.012,.018,.025,.035]){
+          const approx=new cv.Mat();
+          cv.approxPolyDP(cnt,approx,eps*peri,true);
+          if(approx.rows===4&&cv.isContourConvex(approx)){
+            const raw=[];
+            for(let j=0;j<4;j++)raw.push([approx.data32S[j*2],approx.data32S[j*2+1]]);
+            const q=orderQuad(raw),area=Math.abs(cv.contourArea(approx));
+            const rect=cv.boundingRect(approx),ratio=area/(rgbaMat.cols*rgbaMat.rows);
+            const away=rect.x>rgbaMat.cols*.004&&rect.y>rgbaMat.rows*.004&&
+              rect.x+rect.width<rgbaMat.cols*.996&&rect.y+rect.height<rgbaMat.rows*.996;
+            const shape=quadQuality(q);
+            if(ratio>minArea&&ratio<maxArea&&away&&shape>0){
+              // Favor the outer sheet boundary; penalize small inner boxes and
+              // prefer near-paper proportions without assuming only A4.
+              const score=ratio*(.72+.28*shape);
+              if(score>bestScore){bestScore=score;best=q}
+            }
+          }
+          approx.delete();
+        }
+        cnt.delete();
+      }
+    }
+    return best;
+  }finally{
+    [gray,blur,edge,adaptive,kernel,contours,hierarchy].forEach(m=>{try{m.delete()}catch(e){}});
+  }
+}
+
 async function detectAndRectify(canvas){
   const cv=await waitForOpenCV();
-  const scale=Math.min(1,1500/Math.max(canvas.width,canvas.height));
-  const small=document.createElement('canvas');small.width=Math.max(1,Math.round(canvas.width*scale));small.height=Math.max(1,Math.round(canvas.height*scale));
+  const scale=Math.min(1,1900/Math.max(canvas.width,canvas.height));
+  const small=document.createElement('canvas');
+  small.width=Math.max(1,Math.round(canvas.width*scale));
+  small.height=Math.max(1,Math.round(canvas.height*scale));
   small.getContext('2d',{willReadFrequently:true}).drawImage(canvas,0,0,small.width,small.height);
-  let src=null,gray=null,blur=null,edges=null,contours=null,hierarchy=null,kernel=null;
+  let src=null;
   try{
-    src=cv.imread(small);gray=new cv.Mat();blur=new cv.Mat();edges=new cv.Mat();contours=new cv.MatVector();hierarchy=new cv.Mat();
-    cv.cvtColor(src,gray,cv.COLOR_RGBA2GRAY);
-    cv.GaussianBlur(gray,blur,new cv.Size(5,5),0);
-    // Threshold vừa phải để giữ được mép giấy trong điều kiện ánh sáng không đồng đều.
-    cv.Canny(blur,edges,35,115);
-    kernel=cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(3,3));cv.dilate(edges,edges,kernel);
-    cv.findContours(edges,contours,hierarchy,cv.RETR_LIST,cv.CHAIN_APPROX_SIMPLE);
-    let best=null,bestScore=0;
-    for(let i=0;i<contours.size();i++){
-      const cnt=contours.get(i),peri=cv.arcLength(cnt,true),approx=new cv.Mat();
-      cv.approxPolyDP(cnt,approx,.018*peri,true);
-      if(approx.rows===4&&cv.isContourConvex(approx)){
-        const raw=[];for(let j=0;j<4;j++)raw.push([approx.data32S[j*2],approx.data32S[j*2+1]]);
-        const q=orderQuad(raw),area=Math.abs(cv.contourArea(approx)),rect=cv.boundingRect(approx);
-        const frameMargin=.008;
-        const away=rect.x>small.width*frameMargin&&rect.y>small.height*frameMargin&&rect.x+rect.width<small.width*(1-frameMargin)&&rect.y+rect.height<small.height*(1-frameMargin);
-        const areaRatio=area/(small.width*small.height),shape=quadQuality(q);
-        const plausible=areaRatio>.10&&areaRatio<.985&&away&&shape>0;
-        if(plausible){
-          // Ưu tiên vùng giấy lớn, tứ giác gần chữ nhật; hạn chế chọn ô/bảng bên trong trang.
-          const score=areaRatio*shape;
-          if(score>bestScore){bestScore=score;best=q;}
-        }
-      }
-      approx.delete();cnt.delete();
+    src=cv.imread(small);
+    // Ưu tiên detector đa lượt Canny + Adaptive Threshold của V2.3.
+    let best=findDocumentQuad(cv,src,.085,.997),method='opencv-multipass';
+    // Nếu mép giấy mờ, có lóa hoặc tài liệu nhiều màu: dùng jscanify làm detector bổ sung.
+    if(!best){
+      try{
+        const scanner=await waitForJscanify();
+        best=jscanifyCornerPoints(scanner,src);
+        if(best)method='jscanify-fallback';
+      }catch(e){}
     }
-    if(!best)return{canvas,detected:false};
+    if(!best||!validDetectedQuad(best,small.width,small.height))return{canvas,detected:false,method:'none'};
     const quad=best.map(p=>[p[0]/scale,p[1]/scale]);
-    const im=await loadImg(canvas.toDataURL('image/jpeg',.98));
-    const rectified=warpQuad(im,quad,MAX_SIDE,paperRatio());
-    return{canvas:rectified,detected:true,confidence:bestScore};
-  }finally{[src,gray,blur,edges,contours,hierarchy,kernel].forEach(x=>{if(x)x.delete()})}
+    let out=null;
+    if(method==='jscanify-fallback'){
+      const fullQuad=quad;
+      out=rectifyWithJscanify(canvas,fullQuad);
+    }
+    if(!out){
+      const im=await loadImg(canvas.toDataURL('image/jpeg',.98));
+      out=warpQuad(im,quad,MAX_SIDE,paperRatio());
+    }
+    cleanPaperBackground(out);
+    return{canvas:out,detected:true,method};
+  }finally{if(src)src.delete()}
 }
 async function addCanvasSmart(c){
   setApp('Đang tự nhận diện 4 cạnh tài liệu…');
@@ -329,30 +453,24 @@ function drawLiveQuad(quad){
 }
 function quadDistance(a,b){if(!a||!b)return 1;let sum=0;for(let i=0;i<4;i++)sum+=Math.hypot(a[i][0]-b[i][0],a[i][1]-b[i][1]);return sum/4}
 async function detectLiveQuad(video){
-  const cv=await waitForOpenCV(30000),maxW=760,scale=Math.min(1,maxW/video.videoWidth);
-  const c=document.createElement('canvas');c.width=Math.max(1,Math.round(video.videoWidth*scale));c.height=Math.max(1,Math.round(video.videoHeight*scale));
+  const cv=await waitForOpenCV(30000),maxW=1000,scale=Math.min(1,maxW/video.videoWidth);
+  const c=document.createElement('canvas');
+  c.width=Math.max(1,Math.round(video.videoWidth*scale));
+  c.height=Math.max(1,Math.round(video.videoHeight*scale));
   c.getContext('2d',{willReadFrequently:true}).drawImage(video,0,0,c.width,c.height);
-  let src=null,gray=null,blur=null,edges=null,contours=null,hierarchy=null,kernel=null,best=null,bestScore=0;
+  let src=null;
   try{
-    src=cv.imread(c);gray=new cv.Mat();blur=new cv.Mat();edges=new cv.Mat();contours=new cv.MatVector();hierarchy=new cv.Mat();
-    cv.cvtColor(src,gray,cv.COLOR_RGBA2GRAY);cv.GaussianBlur(gray,blur,new cv.Size(5,5),0);
-    cv.Canny(blur,edges,32,105);kernel=cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(3,3));cv.dilate(edges,edges,kernel);
-    cv.findContours(edges,contours,hierarchy,cv.RETR_LIST,cv.CHAIN_APPROX_SIMPLE);
-    for(let i=0;i<contours.size();i++){
-      const cnt=contours.get(i),peri=cv.arcLength(cnt,true),approx=new cv.Mat();cv.approxPolyDP(cnt,approx,.02*peri,true);
-      if(approx.rows===4&&cv.isContourConvex(approx)){
-        const raw=[];for(let j=0;j<4;j++)raw.push([approx.data32S[j*2],approx.data32S[j*2+1]]);
-        const q=orderQuad(raw),area=Math.abs(cv.contourArea(approx)),rect=cv.boundingRect(approx);
-        const ratio=area/(c.width*c.height),margin=.006;
-        const away=rect.x>c.width*margin&&rect.y>c.height*margin&&rect.x+rect.width<c.width*(1-margin)&&rect.y+rect.height<c.height*(1-margin);
-        const shape=quadQuality(q),plausible=ratio>.10&&ratio<.985&&away&&shape>0;
-        if(plausible&&ratio*shape>bestScore){bestScore=ratio*shape;best=q.map(pt=>[pt[0]/c.width,pt[1]/c.height]);}
-      }
-      approx.delete();cnt.delete();
+    src=cv.imread(c);
+    let q=findDocumentQuad(cv,src,.075,.997);
+    if(!q){
+      try{
+        const scanner=await waitForJscanify();
+        q=jscanifyCornerPoints(scanner,src);
+      }catch(e){}
     }
-    if(!best||cv.mean(gray)[0]<35)return null;
-    return best;
-  }finally{[src,gray,blur,edges,contours,hierarchy,kernel].forEach(m=>{if(m)m.delete()})}
+    if(!q||cv.mean(src)[0]<25||!validDetectedQuad(q,c.width,c.height))return null;
+    return q.map(pt=>[pt[0]/c.width,pt[1]/c.height]);
+  }finally{if(src)src.delete()}
 }
 function setDetectionState(text,kind=''){$('detectText').textContent=text;$('detectLamp').className='lamp'+(kind?' '+kind:'')}
 async function liveDetectionTick(){
@@ -360,7 +478,13 @@ async function liveDetectionTick(){
   const v=$('video');
   if(v.readyState<2||!v.videoWidth){liveTimer=setTimeout(liveDetectionTick,250);return}
   try{
-    if(!liveDetectorReady){setDetectionState('Đang tải bộ nhận diện tài liệu…','warn');await waitForOpenCV(22000);liveDetectorReady=true}
+    if(!liveDetectorReady){
+      setDetectionState('Đang tải OpenCV và bộ nhận diện bổ sung…','warn');
+      await waitForOpenCV(22000);
+      // jscanify là detector bổ sung; nếu CDN lỗi, OpenCV đa lượt vẫn hoạt động.
+      try{await waitForJscanify(18000)}catch(e){}
+      liveDetectorReady=true;
+    }
     const q=await detectLiveQuad(v);drawLiveQuad(q);
     if(q){
       missingDocumentHits=0;
@@ -495,8 +619,8 @@ $('cropApply').onclick=async()=>{
   const kx=im.width/c.width,ky=im.height/c.height,q=pts.map(p=>[p[0]*kx,p[1]*ky]);
   $('cropApply').disabled=true;setApp('Đang nắn phẳng tài liệu…');await tick();
   try{
-    const out=warpQuad(im,q,MAX_SIDE,paperRatio());
-    pages[selected].url=out.toDataURL('image/jpeg',.88);cropState=null;$('cropDialog').close();render();
+    const out=warpQuad(im,q,MAX_SIDE,paperRatio());cleanPaperBackground(out);
+    pages[selected].url=out.toDataURL('image/jpeg',.90);cropState=null;$('cropDialog').close();render();
     setApp('Đã căn chỉnh 4 góc và nắn phẳng phối cảnh.','ok');
   }catch(e){setApp('Không căn chỉnh được: '+e.message,'err')}
   finally{$('cropApply').disabled=false}
@@ -546,17 +670,55 @@ $('checkFolder').onclick=()=>checkFolder().catch(()=>{});
 $('driveUrl').oninput=()=>{if(extractFolderId($('driveUrl').value)!==checkedId){checkedId=null;status($('driveStatus'),'Chưa kiểm tra thư mục.')}};
 /* ---- Xử lý ảnh & tạo PDF ---- */
 // Kéo giãn mức sáng: nền giấy -> trắng, chữ đậm hơn. Giúp JPEG nén nhỏ hơn nhiều mà chữ vẫn nét.
+// Uniforma el fondo del papel hacia blanco sin borrar trazos finos.
+function cleanPaperBackground(canvas){
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});
+  const w=canvas.width,h=canvas.height;
+  if(!w||!h)return canvas;
+  const sw=Math.max(24,Math.min(180,Math.round(w/22)));
+  const sh=Math.max(24,Math.min(240,Math.round(h/22)));
+  const sample=document.createElement('canvas');sample.width=sw;sample.height=sh;
+  const sx=sample.getContext('2d',{willReadFrequently:true});
+  sx.drawImage(canvas,0,0,sw,sh);
+  const blur=document.createElement('canvas');blur.width=sw;blur.height=sh;
+  const bx=blur.getContext('2d');
+  bx.filter=`blur(${Math.max(2,Math.round(Math.min(sw,sh)/18))}px)`;
+  bx.drawImage(sample,0,0);bx.filter='none';
+  const bg=bx.getImageData(0,0,sw,sh).data;
+  const d=ctx.getImageData(0,0,w,h),a=d.data;
+  const sampleY=(x,y)=>{
+    const ix=Math.max(0,Math.min(sw-1,Math.round(x*(sw-1)/Math.max(1,w-1))));
+    const iy=Math.max(0,Math.min(sh-1,Math.round(y*(sh-1)/Math.max(1,h-1))));
+    const k=(iy*sw+ix)*4;
+    return .2126*bg[k]+.7152*bg[k+1]+.0722*bg[k+2];
+  };
+  for(let y=0;y<h;y++){
+    for(let x=0;x<w;x++){
+      const i=(y*w+x)*4,oldY=.2126*a[i]+.7152*a[i+1]+.0722*a[i+2];
+      const local=sampleY(x,y);
+      // Limit correction so strong content and pencil marks remain intact.
+      const target=Math.max(0,Math.min(255,oldY+(245-local)*.72));
+      const scale=oldY>3?target/oldY:1;
+      a[i]=Math.min(255,a[i]*scale);
+      a[i+1]=Math.min(255,a[i+1]*scale);
+      a[i+2]=Math.min(255,a[i+2]*scale);
+    }
+  }
+  ctx.putImageData(d,0,0);
+  return canvas;
+}
+
 function docClean(ctx,w,h){
   // Tối ưu nhẹ nền giấy và độ tương phản, không ép các vùng sáng thành trắng tuyệt đối.
   const d=ctx.getImageData(0,0,w,h),a=d.data,H=new Uint32Array(256),n=w*h;
   for(let i=0;i<a.length;i+=4)H[(.2126*a[i]+.7152*a[i+1]+.0722*a[i+2])|0]++;
   const percentile=p=>{let sum=0,target=n*p;for(let v=0;v<256;v++){sum+=H[v];if(sum>=target)return v}return 255};
-  const black=Math.max(0,percentile(.012)-4),white=Math.min(255,Math.max(black+70,percentile(.985)+3));
+  const black=Math.max(0,percentile(.008)-2),white=Math.min(255,Math.max(black+55,percentile(.992)+2));
   const gain=255/(white-black),lut=new Uint8ClampedArray(256);
   for(let v=0;v<256;v++){
     const t=Math.max(0,Math.min(255,(v-black)*gain));
     // Gamma rất nhẹ: nâng nền xám nhưng giữ nét bút chì/chữ viết tay.
-    lut[v]=Math.max(0,Math.min(255,Math.round(255*Math.pow(t/255,.94))));
+    lut[v]=Math.max(0,Math.min(255,Math.round(255*Math.pow(t/255,.88))));
   }
   for(let i=0;i<a.length;i+=4){
     const oldY=.2126*a[i]+.7152*a[i+1]+.0722*a[i+2],newY=lut[Math.round(oldY)],scale=oldY>2?newY/oldY:1;
