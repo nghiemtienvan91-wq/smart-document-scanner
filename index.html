@@ -19,6 +19,20 @@ input,select{width:100%;padding:12px;border:1px solid #cbd6e0;border-radius:10px
 label{display:block;font-weight:650;font-size:13px;margin:12px 0 6px}
 .row{display:flex;gap:10px;align-items:center}.row>*{flex:1}.status{padding:10px 12px;border-radius:10px;background:#eef5fb;color:#24465f;font-size:13px;margin-top:10px}.status.ok{background:#eaf7f0;color:#12643f}.status.err{background:#fff0f0;color:#a52222}
 #video,#preview{width:100%;max-height:58vh;object-fit:contain;background:#101820;border-radius:12px}
+#cameraArea{position:relative}#video{max-height:62vh}
+.scan-guide{position:absolute;inset:12% 8%;border:2px solid #5ee0a0;border-radius:10px;pointer-events:none;box-shadow:0 0 0 999px #07111a30}
+.scan-guide:before,.scan-guide:after{content:"";position:absolute;inset:0;border:0 solid #fff;border-radius:10px}
+.scan-hint{color:#d9fbe9;background:#123b5dcc;padding:6px 10px;border-radius:20px;position:absolute;top:8px;left:50%;transform:translateX(-50%);font-size:12px;white-space:nowrap}
+.thumb{min-width:76px;width:76px}.thumb img{height:94px}
+.primary-sticky{position:fixed;bottom:0;left:0;right:0;z-index:5;background:#ffffffed;border-top:1px solid var(--line);padding:10px 14px calc(10px + env(safe-area-inset-bottom));backdrop-filter:blur(12px)}
+.primary-sticky button{width:100%;max-width:730px;margin:auto;display:flex}
+#pdfPreviewDialog{width:min(98vw,900px);height:min(94dvh,900px);max-height:94dvh;padding:12px;display:none;flex-direction:column;gap:8px}
+#pdfPreviewDialog[open]{display:flex}
+.pdf-preview-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.pdf-preview-frame{width:100%;flex:1;min-height:45vh;border:1px solid var(--line);border-radius:10px;background:#e8edf2}
+.preview-meta{font-size:13px;color:var(--muted)}
+.preview-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+@media(max-width:480px){main{padding:10px 10px 105px}.card{padding:13px;border-radius:14px}h1{font-size:21px}.actions button{padding:12px 8px;font-size:14px}.toolbar button{flex:1;padding:11px 8px;font-size:13px}#pdfPreviewDialog{width:100vw;height:100dvh;max-height:100dvh;border-radius:0;padding:10px}.pdf-preview-frame{min-height:55vh}}
 #cameraArea{display:none}#cameraArea.active{display:block}.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .thumb-list{display:flex;gap:10px;overflow-x:auto;padding:6px 0}.thumb{min-width:92px;width:92px;border:2px solid transparent;border-radius:10px;padding:5px;background:#f3f6fa}.thumb.active{border-color:var(--blue)}.thumb img{width:100%;height:82px;object-fit:cover;border-radius:6px}.thumb small{display:block;text-align:center;color:var(--muted)}
 .hidden{display:none!important}.pill{font-size:12px;border-radius:99px;padding:4px 9px;background:#eaf7f0;color:#12643f}
@@ -31,23 +45,23 @@ dialog{border:0;border-radius:18px;width:min(94vw,560px);padding:18px;box-shadow
 </style>
 </head>
 <body>
-<header><div><div class="brand">▣ SMART SCANNER</div><div class="sub">DOCUMENT SCANNING · PDF · GOOGLE DRIVE</div></div><span class="pill">V1.3</span></header>
+<header><div><div class="brand">▣ SMART SCANNER</div><div class="sub">DOCUMENT SCANNING · PDF · GOOGLE DRIVE</div></div><span class="pill">V1.4</span></header>
 <main>
 <section class="card">
-<h1>Số hóa tài liệu</h1><div class="muted">Chụp giấy tờ hoặc chọn ảnh có sẵn, ghép nhiều trang thành một file PDF.</div>
+<h1>Quét tài liệu</h1><div class="muted">Chụp từng trang, căn chỉnh và xem trước toàn bộ PDF trước khi lưu.</div>
 <div class="actions" style="margin-top:16px">
 <button id="openCamera">▣ Chụp bằng camera</button>
 <button class="secondary" id="chooseImages">▧ Chọn ảnh có sẵn</button>
 </div>
-<button class="secondary full" id="nativeCamera" style="margin-top:10px">▣ Camera hệ thống (ổn định nhất trên iPhone/Android)</button>
+<button class="secondary full" id="nativeCamera" style="margin-top:10px">▣ Quét bằng camera điện thoại</button>
 <input id="imageInput" type="file" accept="image/*" multiple class="hidden">
 <input id="captureInput" type="file" accept="image/*" capture="environment" class="hidden">
 <div id="cameraArea">
-<label>Camera trực tiếp</label><video id="video" autoplay playsinline muted></video>
+<label>Camera trực tiếp</label><div style="position:relative"><video id="video" autoplay playsinline muted></video><div class="scan-guide"></div><div class="scan-hint">Đặt trọn tờ giấy trong khung</div></div>
 <div class="toolbar">
 <button id="capture">Chụp trang</button><button class="secondary" id="switchCamera">Đổi camera</button><button class="secondary" id="flash">Đèn flash</button><button class="danger" id="closeCamera">Đóng camera</button>
 </div>
-<small class="help">Đưa toàn bộ giấy vào khung hình, giữ điện thoại ổn định. Nếu camera không khả dụng, hãy dùng chức năng Chọn ảnh.</small>
+<small class="help">Đặt giấy trong khung xanh, giữ máy song song với mặt giấy và đủ sáng. Trên iPhone, có thể dùng camera hệ thống để chụp rồi quay lại ứng dụng.</small>
 </div>
 </section>
 
@@ -90,7 +104,21 @@ dialog{border:0;border-radius:18px;width:min(94vw,560px);padding:18px;box-shadow
 <div class="muted" style="margin-top:8px">PDF được tạo trên thiết bị và gửi trực tiếp đến Google Apps Script để lưu vào Google Drive. Không sử dụng máy chủ trung gian.</div>
 </section>
 </main>
-<footer><button id="makePdf" disabled>⇧ Tạo PDF và lưu Google Drive</button></footer>
+<footer><button id="makePdf" disabled>Xem trước PDF</button></footer>
+
+<dialog id="pdfPreviewDialog" aria-label="Xem trước PDF">
+  <div class="pdf-preview-head">
+    <div><h2 style="margin:0">Xem trước tài liệu</h2><div id="pdfPreviewMeta" class="preview-meta">PDF chưa được lưu</div></div>
+    <button type="button" class="secondary" id="closePdfPreview" aria-label="Đóng xem trước">✕</button>
+  </div>
+  <iframe id="pdfPreviewFrame" class="pdf-preview-frame" title="Xem trước PDF"></iframe>
+  <a id="openPdfPreview" class="btn secondary full" href="#" target="_blank" rel="noopener">Mở PDF toàn màn hình</a>
+  <div class="preview-actions">
+    <button type="button" class="secondary" id="backToEdit">Quay lại chỉnh sửa</button>
+    <button type="button" id="confirmSavePdf">Lưu vào Google Drive</button>
+  </div>
+  <div class="muted">PDF chỉ được tải lên Drive sau khi bạn nhấn “Lưu vào Google Drive”.</div>
+</dialog>
 
 <dialog id="cropDialog">
 <h2>Căn chỉnh 4 góc</h2><div class="muted">Kéo 4 điểm xanh về 4 góc của tờ giấy (thứ tự: trên-trái, trên-phải, dưới-phải, dưới-trái). Ứng dụng sẽ nắn phẳng phối cảnh để tờ giấy thành hình chữ nhật.</div>
@@ -105,7 +133,7 @@ const MAX_BYTES=12*1024*1024, MAX_PAGES=40, MAX_SIDE=2600, DEFAULT_KEY='smartSca
 // DÁN URL Web App Apps Script /exec của bạn vào đây sau khi triển khai.
 const APPS_SCRIPT_URL='https://script.google.com/macros/s/AKfycbxVxP969Vpk-BUDsyLFqKFUtAaslXDNHGz5NmRAsmDCMn6U8MUuAx5IxeBSOWoZJJzxtA/exec';
 const DIMS={A4:[210,297],A5:[148,210],A3:[297,420],LETTER:[215.9,279.4],LEGAL:[215.9,355.6]};
-let pages=[],selected=-1,stream=null,facing='environment',torch=false,cropState=null,checkedId=null,lastUpload=null;
+let pages=[],selected=-1,stream=null,facing='environment',torch=false,cropState=null,checkedId=null,lastUpload=null,previewBlobUrl=null;
 const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
 const tick=()=>new Promise(r=>setTimeout(r,0));
 function status(el,msg,type=''){el.textContent=msg;el.className='status '+type}
@@ -351,18 +379,33 @@ async function buildPdf(o){
 const blobToB64=b=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.onerror=rej;r.readAsDataURL(b)});
 function showLink(url,text){const a=document.createElement('a');a.href=url;a.target='_blank';a.rel='noopener';a.textContent=text;a.style.display='block';a.style.marginTop='8px';$('appStatus').appendChild(a)}
 function addStatusButton(text,fn){const b=document.createElement('button');b.textContent=text;b.className='secondary';b.style.marginTop='8px';b.onclick=fn;$('appStatus').appendChild(b)}
+function closePdfPreview(){
+  try{$('pdfPreviewDialog').close()}catch(e){}
+  $('pdfPreviewFrame').src='about:blank';
+  if(previewBlobUrl){URL.revokeObjectURL(previewBlobUrl);previewBlobUrl=null}
+}
+$('closePdfPreview').onclick=closePdfPreview;
+$('backToEdit').onclick=closePdfPreview;
+$('openPdfPreview').onclick=()=>{if(previewBlobUrl)window.open(previewBlobUrl,'_blank','noopener')};
+$('confirmSavePdf').onclick=doUpload;
+
 async function doUpload(){
-  $('makePdf').disabled=true;setApp('Đang tải PDF lên Google Drive…');
+  if(!lastUpload){setApp('Chưa có PDF để lưu. Hãy tạo bản xem trước trước.','err');return}
+  $('confirmSavePdf').disabled=true;
+  setApp('Đang tải PDF lên Google Drive…');
   try{
     const r=await callGas('uploadPdf',{...lastUpload,mimeType:'application/pdf'});
-    lastUpload=null;setApp('Đã lưu thành công: '+r.name+(r.renamed?' (tên trùng nên đã tự đánh số)':''),'ok');
+    lastUpload=null;closePdfPreview();
+    setApp('Đã lưu thành công: '+r.name+(r.renamed?' (tên trùng nên đã tự đánh số)':''),'ok');
     showLink(r.url,'Mở PDF trên Google Drive');addStatusButton('Quét tài liệu mới',newDoc);
   }catch(e){
-    setApp('Chưa lưu được: '+e.message+' — PDF vẫn được giữ, bấm thử lại (không tạo file trùng).','err');
-    addStatusButton('Thử tải lên lại',doUpload);
-  }finally{$('makePdf').disabled=pages.length===0}
+    setApp('Chưa lưu được: '+e.message+' — PDF xem trước vẫn được giữ, bạn có thể thử lại.','err');
+    addStatusButton('Thử tải lên lại',()=>{$('pdfPreviewDialog').showModal();doUpload()});
+  }finally{$('confirmSavePdf').disabled=false}
 }
-function newDoc(){pages=[];selected=-1;lastUpload=null;$('fileName').value='';render();setApp('Sẵn sàng quét tài liệu mới.','ok')}
+function newDoc(){
+  closePdfPreview();pages=[];selected=-1;lastUpload=null;$('fileName').value='';render();setApp('Sẵn sàng quét tài liệu mới.','ok');
+}
 $('makePdf').onclick=async()=>{
   const name=$('fileName').value.trim(),url=$('driveUrl').value.trim();
   if(!name){setApp('Vui lòng nhập tên tài liệu.','err');$('fileName').focus();return}
@@ -371,7 +414,7 @@ $('makePdf').onclick=async()=>{
   if(!window.jspdf){setApp('Không tải được thư viện tạo PDF (jsPDF). Kiểm tra kết nối mạng rồi tải lại trang.','err');return}
   $('makePdf').disabled=true;
   try{
-    if(checkedId!==extractFolderId(url)){setApp('Đang kiểm tra thư mục…');await checkFolder()} // tự kiểm tra, không bắt người dùng bấm tay
+    if(checkedId!==extractFolderId(url)){setApp('Đang kiểm tra thư mục…');await checkFolder()}
     const base={dpi:Number($('quality').value),paper:$('paper').value,filter:$('filter').value};
     const tries=[{s:1,q:.9},{s:1,q:.75},{s:.75,q:.7},{s:.55,q:.6}];let blob;
     for(let t=0;t<tries.length;t++){
@@ -380,9 +423,17 @@ $('makePdf').onclick=async()=>{
       if(blob.size<=MAX_BYTES)break;
     }
     if(blob.size>MAX_BYTES)throw Error('PDF vẫn vượt 12 MB sau khi nén. Hãy chia tài liệu thành nhiều file.');
-    lastUpload={name:cleanName(name),base64:await blobToB64(blob),folderUrl:url,requestId:Date.now().toString(36)+Math.random().toString(36).slice(2)};
-  }catch(e){setApp('Không thể tạo/lưu PDF: '+e.message,'err');$('makePdf').disabled=pages.length===0;return}
-  await doUpload();
+    const requestId=Date.now().toString(36)+Math.random().toString(36).slice(2);
+    lastUpload={name:cleanName(name),base64:await blobToB64(blob),folderUrl:url,requestId};
+    if(previewBlobUrl)URL.revokeObjectURL(previewBlobUrl);
+    previewBlobUrl=URL.createObjectURL(blob);
+    $('pdfPreviewFrame').src=previewBlobUrl;
+    $('openPdfPreview').href=previewBlobUrl;
+    $('pdfPreviewMeta').textContent=`${pages.length} trang · ${(blob.size/1024/1024).toFixed(2)} MB · ${cleanName(name)}`;
+    $('pdfPreviewDialog').showModal();
+    setApp('Đã tạo PDF. Hãy xem trước và xác nhận trước khi lưu Drive.','ok');
+  }catch(e){setApp('Không thể tạo bản xem trước PDF: '+e.message,'err')}
+  finally{$('makePdf').disabled=pages.length===0}
 };
 (function init(){
   const v=store.get(DEFAULT_KEY);if(v){$('driveUrl').value=v;}
