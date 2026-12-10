@@ -31,7 +31,7 @@ dialog{border:0;border-radius:18px;width:min(94vw,560px);padding:18px;box-shadow
 </style>
 </head>
 <body>
-<header><div><div class="brand">▣ SMART SCANNER</div><div class="sub">DOCUMENT SCANNING · PDF · GOOGLE DRIVE</div></div><span class="pill">V1.2</span></header>
+<header><div><div class="brand">▣ SMART SCANNER</div><div class="sub">DOCUMENT SCANNING · PDF · GOOGLE DRIVE</div></div><span class="pill">V1.3</span></header>
 <main>
 <section class="card">
 <h1>Số hóa tài liệu</h1><div class="muted">Chụp giấy tờ hoặc chọn ảnh có sẵn, ghép nhiều trang thành một file PDF.</div>
@@ -80,14 +80,14 @@ dialog{border:0;border-radius:18px;width:min(94vw,560px);padding:18px;box-shadow
 <h2>Đích lưu Google Drive</h2>
 <label for="driveUrl">URL thư mục Drive</label>
 <input id="driveUrl" type="url" placeholder="Dán link drive.google.com/drive/folders/...">
-<small class="help">Có thể dùng URL mặc định hoặc dán URL khác cho lần lưu hiện tại. Link phải trỏ tới thư mục và tài khoản kết nối phải có quyền tạo file.</small>
+<small class="help">Có thể dùng URL mặc định hoặc dán URL khác cho lần lưu hiện tại. Link phải trỏ tới thư mục và tài khoản triển khai Apps Script phải có quyền tạo file.</small>
 <div class="toolbar"><button class="secondary" id="checkFolder">Kiểm tra thư mục</button><button class="secondary" id="saveDefault">Lưu làm mặc định</button></div>
 <div id="driveStatus" class="status">Chưa kiểm tra thư mục.</div>
 </section>
 
 <section class="card">
 <h2>Trạng thái</h2><div id="appStatus" class="status">Sẵn sàng quét tài liệu.</div>
-<div class="muted" style="margin-top:8px">PDF được tạo trên thiết bị và tải trực tiếp lên Google Drive. Ứng dụng không tự công khai tài liệu.</div>
+<div class="muted" style="margin-top:8px">PDF được tạo trên thiết bị và gửi trực tiếp đến Google Apps Script để lưu vào Google Drive. Không sử dụng máy chủ trung gian.</div>
 </section>
 </main>
 <footer><button id="makePdf" disabled>⇧ Tạo PDF và lưu Google Drive</button></footer>
@@ -102,6 +102,8 @@ dialog{border:0;border-radius:18px;width:min(94vw,560px);padding:18px;box-shadow
 <script>
 const $=id=>document.getElementById(id);
 const MAX_BYTES=12*1024*1024, MAX_PAGES=40, MAX_SIDE=2600, DEFAULT_KEY='smartScannerDefaultDriveUrl';
+// DÁN URL Web App Apps Script /exec của bạn vào đây sau khi triển khai.
+const APPS_SCRIPT_URL='https://script.google.com/macros/s/AKfycbxVxP969Vpk-BUDsyLFqKFUtAaslXDNHGz5NmRAsmDCMn6U8MUuAx5IxeBSOWoZJJzxtA/exec';
 const DIMS={A4:[210,297],A5:[148,210],A3:[297,420],LETTER:[215.9,279.4],LEGAL:[215.9,355.6]};
 let pages=[],selected=-1,stream=null,facing='environment',torch=false,cropState=null,checkedId=null,lastUpload=null;
 const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
@@ -270,9 +272,38 @@ $('cropApply').onclick=async()=>{
 };
 /* ---- Drive ---- */
 $('saveDefault').onclick=()=>{const u=$('driveUrl').value.trim();if(!extractFolderId(u)){status($('driveStatus'),'URL không hợp lệ. Hãy dán link thư mục Drive.','err');return}store.set(DEFAULT_KEY,u);status($('driveStatus'),'Đã lưu URL mặc định trên thiết bị này.','ok')};
-function callGas(action,data){return new Promise((resolve,reject)=>{
-  if(!window.google?.script?.run){reject(Error('Chưa kết nối Apps Script. Hãy mở ứng dụng từ URL Web App đã triển khai.'));return}
-  google.script.run.withSuccessHandler(resolve).withFailureHandler(e=>reject(Error(e.message||String(e)))).api(action,data)})}
+let bridgeBusy=false;
+function callGas(action,data){
+  return new Promise((resolve,reject)=>{
+    if(!/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec(?:\?.*)?$/.test(APPS_SCRIPT_URL)){
+      reject(Error('Chưa cấu hình APPS_SCRIPT_URL. Hãy dán URL Web App kết thúc bằng /exec vào Index.html trên GitHub.'));
+      return;
+    }
+    if(bridgeBusy){reject(Error('Đang có yêu cầu khác được gửi. Vui lòng đợi.'));return;}
+    bridgeBusy=true;
+    const nonce=(crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2));
+    const frameName='scanner_api_frame_'+nonce.replace(/[^a-zA-Z0-9]/g,'');
+    const iframe=document.createElement('iframe');
+    iframe.name=frameName;iframe.style.display='none';iframe.setAttribute('aria-hidden','true');
+    const form=document.createElement('form');
+    form.method='POST';form.action=APPS_SCRIPT_URL;form.target=frameName;
+    form.enctype='application/x-www-form-urlencoded';form.acceptCharset='UTF-8';form.style.display='none';
+    const input=document.createElement('input');input.type='hidden';input.name='payload';
+    input.value=JSON.stringify({action,data,nonce});form.appendChild(input);
+    document.body.append(iframe,form);
+    let settled=false;
+    const cleanup=()=>{window.removeEventListener('message',onMessage);clearTimeout(timer);setTimeout(()=>{form.remove();iframe.remove()},500);bridgeBusy=false;};
+    const finish=(fn,value)=>{if(settled)return;settled=true;cleanup();fn(value);};
+    const onMessage=(event)=>{
+      if(event.source!==iframe.contentWindow||!event.data||event.data.type!=='SMART_SCANNER_API'||event.data.nonce!==nonce)return;
+      if(event.data.ok)finish(resolve,event.data.result);
+      else finish(reject,Error(event.data.error||'Apps Script xử lý yêu cầu thất bại.'));
+    };
+    window.addEventListener('message',onMessage);
+    const timer=setTimeout(()=>finish(reject,Error('Hết thời gian chờ phản hồi từ Apps Script. Kiểm tra URL /exec, quyền triển khai và đăng nhập Google.')),120000);
+    form.submit();
+  });
+}
 async function checkFolder(){
   const u=$('driveUrl').value.trim(),id=extractFolderId(u);
   if(!id){status($('driveStatus'),'Không nhận diện được Folder ID từ URL.','err');throw Error('URL thư mục không hợp lệ.')}
@@ -354,7 +385,7 @@ $('makePdf').onclick=async()=>{
   await doUpload();
 };
 (function init(){
-  const v=store.get(DEFAULT_KEY);if(v){$('driveUrl').value=v;if(window.google?.script?.run)checkFolder().catch(()=>{})}
+  const v=store.get(DEFAULT_KEY);if(v){$('driveUrl').value=v;}
   render();
 })();
 </script>
