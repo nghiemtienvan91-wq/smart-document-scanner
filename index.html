@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#123b5d">
-<title>Smart Document Scanner V2.4</title>
+<title>Smart Document Scanner V2.5</title>
 <style>
 :root{--navy:#123b5d;--blue:#1677bd;--bg:#f3f6fa;--line:#dce4ec;--muted:#657487;--green:#168454}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;color:#172b3d}
@@ -62,7 +62,7 @@ dialog{border:0;border-radius:18px;width:min(94vw,560px);padding:18px;box-shadow
 </style>
 </head>
 <body>
-<header><div><div class="brand">▣ SMART SCANNER</div><div class="sub">DUAL DETECTION · AUTO / MANUAL · COLOR PDF · DRIVE</div></div><span class="pill">V2.2</span></header>
+<header><div><div class="brand">▣ SMART SCANNER</div><div class="sub">DUAL DETECTION · AUTO / MANUAL · COLOR PDF · DRIVE</div></div><span class="pill">V2.5</span></header>
 <main>
 <section class="card">
 <h1>Quét tài liệu</h1><div class="muted">Tự nhận diện giấy theo thời gian thực. Chọn chụp tự động hoặc chủ động bấm nút chụp.</div>
@@ -99,6 +99,7 @@ dialog{border:0;border-radius:18px;width:min(94vw,560px);padding:18px;box-shadow
 <div id="thumbs" class="thumb-list"></div>
 <div id="pageEditor" class="hidden">
 <img id="preview" alt="Xem trước trang">
+<div id="pageScanStatus" class="status" style="margin-top:8px">Trang đã được xử lý.</div>
 <div class="toolbar">
 <button class="secondary" id="moveLeft" aria-label="Đưa trang lên trước">◀</button><button class="secondary" id="moveRight" aria-label="Đưa trang ra sau">▶</button><button class="secondary" id="rotatePage">↻ Xoay 90°</button>
 <button class="secondary" id="cropPage">⌗ Căn chỉnh 4 góc</button>
@@ -148,7 +149,7 @@ dialog{border:0;border-radius:18px;width:min(94vw,560px);padding:18px;box-shadow
 </dialog>
 
 <dialog id="cropDialog">
-<h2>Căn chỉnh 4 góc</h2><div class="muted">Kéo 4 điểm xanh về 4 góc của tờ giấy (thứ tự: trên-trái, trên-phải, dưới-phải, dưới-trái). Ứng dụng sẽ nắn phẳng phối cảnh để tờ giấy thành hình chữ nhật.</div>
+<h2>Căn chỉnh 4 góc</h2><div class="muted">Kéo chính xác 4 điểm xanh vào 4 góc ngoài của tờ giấy, không lấy nền bàn/vải (thứ tự: trên-trái, trên-phải, dưới-phải, dưới-trái). Sau khi áp dụng, phần nền ngoài giấy sẽ bị loại bỏ và giấy được nắn thành hình chữ nhật.</div>
 <canvas id="cropCanvas" width="900" height="1100"></canvas>
 <div class="toolbar"><button class="secondary" id="cropCancel">Hủy</button><button class="secondary" id="cropReset">Đặt lại</button><button id="cropApply">Nắn phẳng &amp; áp dụng</button></div>
 </dialog>
@@ -258,7 +259,13 @@ function quadToJscanifyPoints(q){
 function validDetectedQuad(q,w,h){
   if(!q||q.length!==4||q.some(p=>!Number.isFinite(p[0])||!Number.isFinite(p[1])))return false;
   if(q.some(p=>p[0]<0||p[1]<0||p[0]>=w||p[1]>=h))return false;
-  return isConvex(q);
+  if(!isConvex(q))return false;
+  const area=Math.abs(q.reduce((sum,p,i)=>{const n=q[(i+1)%4];return sum+p[0]*n[1]-n[0]*p[1]},0))/2;
+  if(area/(w*h)<.04||area/(w*h)>.997)return false;
+  const d=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+  const top=(d(q[0],q[1])+d(q[3],q[2]))/2,side=(d(q[0],q[3])+d(q[1],q[2]))/2;
+  const ratio=Math.max(top,side)/Math.max(1,Math.min(top,side));
+  return ratio>=1.05&&ratio<=2.8;
 }
 function rectifyWithJscanify(canvas, quad){
   const scanner=jscanifyInstance;
@@ -304,19 +311,27 @@ function quadQuality(q){
 function findDocumentQuad(cv, rgbaMat, minArea=.10, maxArea=.995){
   const gray=new cv.Mat(),blur=new cv.Mat(),edge=new cv.Mat(),adaptive=new cv.Mat();
   const kernel=cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(5,5));
-  const contours=new cv.MatVector(),hierarchy=new cv.Mat();
+  const contours=new cv.MatVector(),hierarchy=new cv.Mat(),extraMasks=[];
   let best=null,bestScore=0;
   try{
     cv.cvtColor(rgbaMat,gray,cv.COLOR_RGBA2GRAY);
     cv.GaussianBlur(gray,blur,new cv.Size(5,5),0);
     const passes=[];
-    cv.Canny(blur,edge,20,90);
+    // Nhiều nhánh ngưỡng để chịu được giấy trắng trên nền tối, giấy ngả vàng,
+    // bóng đổ và đường viền không đồng đều. Các mask được xử lý độc lập.
+    cv.Canny(blur,edge,12,75);
     cv.morphologyEx(edge,edge,cv.MORPH_CLOSE,kernel);
     passes.push(edge);
-    cv.adaptiveThreshold(blur,adaptive,255,cv.ADAPTIVE_THRESH_GAUSSIAN_C,cv.THRESH_BINARY,41,13);
-    cv.bitwise_not(adaptive,adaptive);
-    cv.morphologyEx(adaptive,adaptive,cv.MORPH_CLOSE,kernel);
-    passes.push(adaptive);
+    cv.adaptiveThreshold(blur,adaptive,255,cv.ADAPTIVE_THRESH_GAUSSIAN_C,cv.THRESH_BINARY,41,9);
+    const adaptiveInv=new cv.Mat();extraMasks.push(adaptiveInv);cv.bitwise_not(adaptive,adaptiveInv);
+    cv.morphologyEx(adaptiveInv,adaptiveInv,cv.MORPH_CLOSE,kernel);
+    passes.push(adaptiveInv);
+    const otsu=new cv.Mat(),otsuInv=new cv.Mat();extraMasks.push(otsu,otsuInv);
+    cv.threshold(blur,otsu,0,255,cv.THRESH_BINARY+cv.THRESH_OTSU);
+    cv.bitwise_not(otsu,otsuInv);
+    cv.morphologyEx(otsu,otsu,cv.MORPH_CLOSE,kernel);
+    cv.morphologyEx(otsuInv,otsuInv,cv.MORPH_CLOSE,kernel);
+    passes.push(otsu,otsuInv);
 
     for(const mask of passes){
       cv.findContours(mask,contours,hierarchy,cv.RETR_LIST,cv.CHAIN_APPROX_SIMPLE);
@@ -347,7 +362,7 @@ function findDocumentQuad(cv, rgbaMat, minArea=.10, maxArea=.995){
     }
     return best;
   }finally{
-    [gray,blur,edge,adaptive,kernel,contours,hierarchy].forEach(m=>{try{m.delete()}catch(e){}});
+    [gray,blur,edge,adaptive,kernel,contours,hierarchy,...extraMasks].forEach(m=>{try{m.delete()}catch(e){}});
   }
 }
 
@@ -362,7 +377,7 @@ async function detectAndRectify(canvas){
   try{
     src=cv.imread(small);
     // Ưu tiên detector đa lượt Canny + Adaptive Threshold của V2.3.
-    let best=findDocumentQuad(cv,src,.085,.997),method='opencv-multipass';
+    let best=findDocumentQuad(cv,src,.045,.997),method='opencv-multipass';
     // Nếu mép giấy mờ, có lóa hoặc tài liệu nhiều màu: dùng jscanify làm detector bổ sung.
     if(!best){
       try{
@@ -387,10 +402,19 @@ async function detectAndRectify(canvas){
   }finally{if(src)src.delete()}
 }
 async function addCanvasSmart(c){
-  setApp('Đang tự nhận diện 4 cạnh tài liệu…');
-  try{const r=await detectAndRectify(c);addCanvas(r.canvas,{autoDetected:r.detected});
-    setApp(r.detected?'Đã tự nhận diện và căn chỉnh tài liệu.':'Chưa nhận diện chắc chắn 4 cạnh. Ảnh gốc được giữ lại; hãy dùng Căn chỉnh 4 góc nếu cần.',r.detected?'ok':'');
-  }catch(e){addCanvas(c,{autoDetected:false});setApp('Đã giữ ảnh gốc. Tự nhận diện không khả dụng ('+e.message+'). Bạn vẫn có thể căn chỉnh 4 góc thủ công.','');}
+  setApp('Đang nhận diện 4 cạnh và tách nền tài liệu…');
+  try{
+    const r=await detectAndRectify(c);
+    addCanvas(r.canvas,{autoDetected:r.detected,needsCrop:!r.detected,scanMethod:r.method||'none'});
+    if(r.detected){
+      setApp('Đã tách tài liệu khỏi nền, nắn phẳng phối cảnh và làm sạch nền giấy.','ok');
+    }else{
+      setApp('Chưa tách được giấy khỏi nền. Ảnh này đang ở trạng thái CHƯA SCAN; bắt buộc căn chỉnh 4 góc trước khi tạo PDF.','err');
+    }
+  }catch(e){
+    addCanvas(c,{autoDetected:false,needsCrop:true,scanMethod:'unavailable'});
+    setApp('Không chạy được bộ nhận diện ('+e.message+'). Không cho phép xuất ảnh gốc thành PDF scan; hãy căn chỉnh 4 góc trước.','err');
+  }
 }
 async function addFile(f){
   const u=URL.createObjectURL(f);
@@ -408,13 +432,15 @@ async function addFiles(files){
 }
 function render(){
   $('pageCount').textContent=`(${pages.length} trang)`;$('emptyPages').classList.toggle('hidden',pages.length>0);
-  $('makePdf').disabled=pages.length===0;
+  const pending=pages.filter(p=>p.needsCrop).length;
+  $('makePdf').disabled=pages.length===0||pending>0;
+  $('makePdf').textContent=pending?`Căn chỉnh ${pending} trang chưa scan`:'Xem trước PDF';
   const t=$('thumbs');t.innerHTML='';
   pages.forEach((p,i)=>{const b=document.createElement('button'),im=new Image(),s=document.createElement('small');
-    b.className='thumb'+(i===selected?' active':'');im.src=p.url;s.textContent='Trang '+(numOpts().num==='off'?i+1:numOpts().start+i);
+    b.className='thumb'+(i===selected?' active':'');im.src=p.url;s.textContent=(p.needsCrop?'⚠ ':'✓ ')+'Trang '+(numOpts().num==='off'?i+1:numOpts().start+i);
     b.append(im,s);b.onclick=()=>{selected=i;render()};t.appendChild(b)});
   $('pageEditor').classList.toggle('hidden',selected<0||!pages[selected]);
-  if(selected>=0&&pages[selected])$('preview').src=pages[selected].url;
+  if(selected>=0&&pages[selected]){ $('preview').src=pages[selected].url; const p=pages[selected]; status($('pageScanStatus'),p.needsCrop?'CHƯA SCAN: ảnh vẫn còn nền xung quanh. Chọn “Căn chỉnh 4 góc”, đặt 4 điểm đúng vào mép giấy rồi áp dụng.': 'Đã tách giấy khỏi nền và nắn phẳng. Trang này sẵn sàng đưa vào PDF.',p.needsCrop?'err':'ok'); }
 }
 /* ---- Chế độ 1/nhiều trang, đánh số, đổi thứ tự ---- */
 function setDocMode(m){docMode=m;[['modeSingle','single'],['modeMulti','multi']].forEach(([id,k])=>{$(id).classList.toggle('active',m===k);$(id).classList.toggle('secondary',m!==k)})}
@@ -461,7 +487,7 @@ async function detectLiveQuad(video){
   let src=null;
   try{
     src=cv.imread(c);
-    let q=findDocumentQuad(cv,src,.075,.997);
+    let q=findDocumentQuad(cv,src,.04,.997);
     if(!q){
       try{
         const scanner=await waitForJscanify();
@@ -620,8 +646,8 @@ $('cropApply').onclick=async()=>{
   $('cropApply').disabled=true;setApp('Đang nắn phẳng tài liệu…');await tick();
   try{
     const out=warpQuad(im,q,MAX_SIDE,paperRatio());cleanPaperBackground(out);
-    pages[selected].url=out.toDataURL('image/jpeg',.90);cropState=null;$('cropDialog').close();render();
-    setApp('Đã căn chỉnh 4 góc và nắn phẳng phối cảnh.','ok');
+    pages[selected].url=out.toDataURL('image/jpeg',.90);pages[selected].needsCrop=false;pages[selected].autoDetected=false;pages[selected].scanMethod='manual-4-corner';cropState=null;$('cropDialog').close();render();
+    setApp('Đã cắt bỏ nền ngoài giấy, nắn phẳng phối cảnh. Trang đã đạt trạng thái scan.','ok');
   }catch(e){setApp('Không căn chỉnh được: '+e.message,'err')}
   finally{$('cropApply').disabled=false}
 };
@@ -805,6 +831,8 @@ $('makePdf').onclick=async()=>{
   const name=$('fileName').value.trim(),url=$('driveUrl').value.trim();
   if(!name){setApp('Vui lòng nhập tên tài liệu.','err');$('fileName').focus();return}
   if(!pages.length){setApp('Chưa có trang để xuất PDF.','err');return}
+  const pendingScan=pages.filter(p=>p.needsCrop).length;
+  if(pendingScan){setApp(`Còn ${pendingScan} trang chưa được tách khỏi nền. Hãy chọn từng trang và căn chỉnh 4 góc trước khi tạo PDF.`,'err');return}
   if(!window.jspdf){setApp('Không tải được thư viện tạo PDF (jsPDF). Kiểm tra kết nối mạng rồi tải lại trang.','err');return}
   $('makePdf').disabled=true;
   try{
@@ -832,7 +860,7 @@ $('makePdf').onclick=async()=>{
     $('pdfPreviewPages').scrollTop=0;
     setApp('Đã tạo PDF và tải đủ ảnh xem trước. Kiểm tra từng trang rồi xác nhận lưu Drive.','ok');
   }catch(e){setApp('Không thể tạo bản xem trước PDF: '+e.message,'err')}
-  finally{$('makePdf').disabled=pages.length===0}
+  finally{$('makePdf').disabled=pages.length===0||pages.some(p=>p.needsCrop);$('makePdf').textContent=pages.some(p=>p.needsCrop)?`Căn chỉnh ${pages.filter(p=>p.needsCrop).length} trang chưa scan`:'Xem trước PDF'}
 };
 (function init(){
   const v=store.get(DEFAULT_KEY);if(v){$('driveUrl').value=v;}
